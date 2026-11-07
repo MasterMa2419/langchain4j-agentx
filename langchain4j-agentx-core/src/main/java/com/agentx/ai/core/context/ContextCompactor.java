@@ -19,7 +19,7 @@ import java.util.List;
  *
  * @author bigchui
  */
-public class ContextCompactor {
+public class ContextCompactor implements CompactionExecutor {
 
     private static final Logger log = LoggerFactory.getLogger(ContextCompactor.class);
 
@@ -42,6 +42,7 @@ public class ContextCompactor {
     /**
      * 主入口：执行策略链。任一策略返回 true 则终止并持久化 working_messages。
      */
+    @Override
     public void compact(List<ChatMessage> messages, String query,
                         String conversationId, long sessionId) {
         if (messages == null || messages.size() <= 2) {

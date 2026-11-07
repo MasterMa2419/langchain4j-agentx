@@ -7,6 +7,7 @@ import com.agentx.ai.core.model.AgentStreamEvent;
 import com.agentx.ai.core.model.AgentTool;
 import com.agentx.ai.core.model.PendingToolCall;
 import com.agentx.ai.core.model.RunnableParams;
+import com.agentx.ai.core.sandbox.ExecutionBackend;
 import com.agentx.ai.core.sandbox.SandboxToolContexts;
 import com.agentx.ai.core.sandbox.ToolCallContext;
 import com.agentx.ai.core.sandbox.UnavailableExecutionBackend;
@@ -402,14 +403,15 @@ public class ToolCallExecutor {
         if (runtimeCtx == null) {
             return ToolCallContext.empty();
         }
+        ExecutionBackend backend = null;
         if (runtimeCtx.getExecutionBackend() != null) {
-            return ToolCallContext.of(runtimeCtx.getExecutionBackend());
-        }
-        if (runtimeCtx.isSandboxFailed()) {
+            backend = runtimeCtx.getExecutionBackend();
+        } else if (runtimeCtx.isSandboxFailed()) {
             // 严格模式下沙箱获取失败：注入占位后端，拒绝降级到宿主机执行
-            return ToolCallContext.of(UnavailableExecutionBackend.INSTANCE);
+            backend = UnavailableExecutionBackend.INSTANCE;
         }
-        return ToolCallContext.empty();
+        // 沙箱后端 + 会话 ID（目录式压缩的 CatalogQueryTool 按会话隔离检索）
+        return ToolCallContext.of(backend, runtimeCtx.getConversationId());
     }
 
     private String buildErrorHint(String toolName, Exception e) {

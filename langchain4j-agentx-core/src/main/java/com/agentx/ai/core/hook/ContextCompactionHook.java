@@ -1,5 +1,6 @@
 package com.agentx.ai.core.hook;
 
+import com.agentx.ai.core.context.CompactionExecutor;
 import com.agentx.ai.core.context.ContextCompactor;
 import com.agentx.ai.core.context.ContextPolicy;
 import com.agentx.ai.core.stage.AgentRuntimeContext;
@@ -7,18 +8,19 @@ import com.agentx.ai.core.stage.AgentRuntimeContext;
 /**
  * 上下文压缩 Hook（按需引入）。
  *
- * <p>当用户配置 {@link ContextPolicy} 时由 {@code ReactAgent} 透明注册，
- * 订阅 {@link BeforeReasoningEvent}，在每轮 LLM 推理前执行 {@link ContextCompactor#compact}。
- * 优先级最高，确保压缩在任何用户 Hook 之前完成——用户 Hook 监听 BeforeReasoningEvent
- * 时看到的已是压缩后消息。
+ * <p>当用户配置 {@link ContextPolicy}（L1-L6 策略链）或目录式压缩配置
+ * （V1_0_M1 {@code CatalogCompressionPolicy}）时由 {@code ReactAgent} 透明注册，
+ * 订阅 {@link BeforeReasoningEvent}，在每轮 LLM 推理前执行
+ * {@link CompactionExecutor#compact}。优先级最高，确保压缩在任何用户 Hook
+ * 之前完成——用户 Hook 监听 BeforeReasoningEvent 时看到的已是压缩后消息。
  *
  * @author bigchui
  */
 public final class ContextCompactionHook implements AgentHook {
 
-    private final ContextCompactor compactor;
+    private final CompactionExecutor compactor;
 
-    public ContextCompactionHook(ContextCompactor compactor) {
+    public ContextCompactionHook(CompactionExecutor compactor) {
         this.compactor = compactor;
     }
 

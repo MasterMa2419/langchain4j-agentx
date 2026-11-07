@@ -1,6 +1,10 @@
 package com.agentx.ai.core.agent;
 
+import com.agentx.ai.core.context.CatalogCompressionPolicy;
+import com.agentx.ai.core.context.CompactionExecutor;
 import com.agentx.ai.core.context.ContextCompactor;
+import com.agentx.ai.core.context.compress.catalog.CatalogCompactor;
+import com.agentx.ai.core.context.compress.catalog.CatalogStore;
 import com.agentx.ai.core.hook.ContextCompactionHook;
 import com.agentx.ai.core.context.ContextPolicy;
 import com.agentx.ai.core.context.compress.CompressionStrategy;
@@ -38,6 +42,7 @@ import com.agentx.ai.core.sandbox.snapshot.LocalSnapshotStorage;
 import com.agentx.ai.core.sandbox.snapshot.SnapshotMetadataStore;
 import com.agentx.ai.core.sandbox.snapshot.SnapshotStorage;
 import com.agentx.ai.core.tools.AskUserTool;
+import com.agentx.ai.core.tools.CatalogQueryTool;
 import com.agentx.ai.core.tools.ContextReloadTool;
 import com.agentx.ai.core.trace.TraceStore;
 import com.agentx.ai.core.tools.SubAgentTool;
@@ -97,6 +102,8 @@ public class ReactAgent implements Agent {
     private final ThinkingMode thinkingMode;
     private final int maxRetries;
     private final ContextPolicy contextPolicy;
+    private final CatalogCompressionPolicy catalogCompression;
+    private final CatalogStore catalogStore;
     private final SandboxConfig sandboxConfig;
     private final SandboxManager sandboxManager;
     private final DeferredToolRegistry deferredToolRegistry;
@@ -114,11 +121,17 @@ public class ReactAgent implements Agent {
                        ConversationStore conversationStore,
                        LongTermMemoryManager longTermMemoryManager,
                        TraceStore traceStore,
+                       CatalogStore catalogStore,
                        PauseStateStore stateStore) {
         this.deferredToolRegistry = builder.deferredToolRegistry;
 
-        // 开启上下文压缩且有会话存储时，注入 context_reload 工具（LLM 按需取回 offload 原文）
-        if (builder.contextPolicy != null && builder.enableSession && sessionMessageStore != null) {
+        // 目录式上下文压缩（V1_0_M1）：配置后注入 catalog_search / catalog_load 工具
+        if (builder.catalogCompression != null && catalogStore != null) {
+            builder.tools.addAll(AgentTool.fromAnnotated(
+                    new CatalogQueryTool(catalogStore,
+                            builder.catalogCompression.maxSearchResults())));
+        } else if (builder.contextPolicy != null && builder.enableSession && sessionMessageStore != null) {
+            // 开启上下文压缩且有会话存储时，注入 context_reload 工具（LLM 按需取回 offload 原文）
             builder.tools.addAll(AgentTool.fromAnnotated(new ContextReloadTool(sessionMessageStore)));
         }
 
@@ -140,6 +153,8 @@ public class ReactAgent implements Agent {
         this.thinkingMode = builder.thinkingMode;
         this.maxRetries = builder.maxRetries;
         this.contextPolicy = builder.contextPolicy;
+        this.catalogCompression = builder.catalogCompression;
+        this.catalogStore = catalogStore;
         this.sandboxConfig = builder.sandboxConfig;
         this.sandboxManager = buildSandboxManager(builder);
         this.traceStore = traceStore;
@@ -211,7 +226,13 @@ public class ReactAgent implements Agent {
                 .maxRetries(maxRetries);
 
         // 上下文压缩（可选，按需引入 ContextCompactionHook）
-        if (this.contextPolicy != null) {
+        // 目录式压缩（V1_0_M1）优先：配置了 catalogCompression 且存储可用时走目录逻辑，否则走 L1-L6 策略链
+        if (this.catalogCompression != null && this.catalogStore != null) {
+            CompactionExecutor compactor = new CatalogCompactor(
+                    this.catalogCompression, this.chatModel,
+                    this.catalogStore, sessionMessageStore);
+            allHooks.add(0, new ContextCompactionHook(compactor));
+        } else if (this.contextPolicy != null) {
             OffloadStore offloadStore = (enableSession && sessionMessageStore != null)
                     ? new SessionBackedOffloadStore(sessionMessageStore)
                     : new NoOpOffloadStore();
@@ -598,6 +619,7 @@ public class ReactAgent implements Agent {
         private ThinkingMode thinkingMode = ThinkingMode.DISABLED;
         private int maxRetries = 3;
         private ContextPolicy contextPolicy;
+        private CatalogCompressionPolicy catalogCompression;
         private SandboxConfig sandboxConfig;
         private DeferredToolRegistry deferredToolRegistry;
         private ToolSearchConfig deferredToolSearchConfig;
@@ -802,6 +824,25 @@ public class ReactAgent implements Agent {
         }
 
         /**
+         * 配置目录式上下文压缩（V1_0_M1 新增）。
+         *
+         * <p>配置后<b>优先于 {@link #contextPolicy}</b>：历史消息按轮次分段，
+         * 原文完整存入 {@code agentx_context_catalog} 表（细节不丢失），
+         * 上下文中只保留一条 LLM 生成的语义目录；模型通过自动注入的
+         * {@code catalog_search} / {@code catalog_load} 工具按目录检索并取回原文。
+         *
+         * <p>未配置时走原有 L1-L6 压缩策略链（{@link #contextPolicy}）。
+         * 需要同时配置 {@link #dataSource(DataSource)} 才能建表存储原文；
+         * 未配置 DataSource 时打印告警并回退到 {@link #contextPolicy}。
+         *
+         * @param catalogCompression 目录式压缩配置，传 {@code CatalogCompressionPolicy.defaults()} 即启用
+         */
+        public Builder catalogCompression(CatalogCompressionPolicy catalogCompression) {
+            this.catalogCompression = catalogCompression;
+            return this;
+        }
+
+        /**
          * 配置沙箱，启用隔离执行。
          */
         public Builder sandbox(SandboxConfig sandboxConfig) {
@@ -887,6 +928,17 @@ public class ReactAgent implements Agent {
                 traceStore = DataSourceStorageFactory.createTraceStore(dataSource);
             }
 
+            // 目录式上下文压缩（V1_0_M1）：需要 DataSource 保存压缩段原文
+            CatalogStore catalogStore = null;
+            if (catalogCompression != null) {
+                if (dataSource != null) {
+                    catalogStore = DataSourceStorageFactory.createCatalogStore(dataSource);
+                } else {
+                    log.warn("[ReactAgent] catalogCompression 需要 dataSource（agentx_context_catalog 表），"
+                            + "未配置 DataSource，回退到 contextPolicy 压缩逻辑");
+                }
+            }
+
             LongTermMemoryManager longTermMemoryManager = null;
             if (longTermMemoryConfig != null) {
                 longTermMemoryManager = new LongTermMemoryManager(longTermMemoryConfig, chatModel);
@@ -921,6 +973,7 @@ public class ReactAgent implements Agent {
 
             return new ReactAgent(this, sessionMessageStore, conversationStore,
                     longTermMemoryManager, traceStore,
+                    catalogStore,
                     stateStore != null ? stateStore : new InMemoryPauseStateStore());
         }
     }

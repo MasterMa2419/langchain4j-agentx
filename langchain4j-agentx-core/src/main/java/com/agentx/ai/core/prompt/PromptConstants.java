@@ -215,6 +215,57 @@ public final class PromptConstants {
     }
 
     /**
+     * 目录条目生成系统提示词（V1_0_M1 目录式压缩 {@code CatalogCompactor} 使用）。
+     * 为每个压缩段生成一条目录条目：原文已完整入库，此处只产出可检索的语义索引。
+     */
+    public static final String CONTEXT_CATALOG_SYSTEM_PROMPT = """
+            你是会话历史目录生成助手。你会收到若干段编号的历史对话原文，每段原文已完整存入数据库。
+            你的任务是为每一段生成一条目录条目，帮助后续模型仅凭目录就能判断「哪一段包含它需要的细节」。
+
+            ## 输出格式
+            仅输出一个 JSON 数组，不要 Markdown 代码块，不要任何解释或思考过程：
+            [{"seg":1,"title":"...","keywords":"...","note":"..."}]
+
+            ## 字段要求
+            - seg：段编号（整数，必须与输入中的编号完全一致）
+            - title：该段的主题标题，不超过 30 字，能概括这段在做什么
+            - keywords：检索关键词，3~8 个，用顿号（、）分隔；必须包含人名、地名、文件路径、
+              接口名、表名、ID、版本号等后续可能被精确查询的词
+            - note：一句话说明该段发生了什么、得出了什么结论，不超过 80 字
+
+            ## 约束
+            - 每个段编号必须恰好输出一条，不得遗漏、不得编造不存在的段
+            - 严禁添加输入中不存在的信息
+            - 关键词与标题必须来自原文，保证按它们检索能命中原段
+            """;
+
+    /**
+     * 构建目录条目生成的用户消息（V1_0_M1 目录式压缩使用）。
+     *
+     * @param segmentTexts    各压缩段的对话文本（与段编号顺序一致）
+     * @param currentQuestion 当前用户请求（用于判断哪些历史可能被再次查询，可为 null）
+     * @return 用户消息文本
+     */
+    public static String buildCatalogUserPrompt(java.util.List<String> segmentTexts, String currentQuestion) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("请为以下 ").append(segmentTexts != null ? segmentTexts.size() : 0)
+          .append(" 段历史对话各生成一条目录条目。");
+        if (currentQuestion != null && !currentQuestion.isBlank()) {
+            sb.append("当前用户请求为：").append(currentQuestion)
+              .append("（用于判断哪些历史细节可能被再次查询，相关词务必进 keywords）。");
+        }
+        sb.append("\n\n");
+        if (segmentTexts != null) {
+            for (int i = 0; i < segmentTexts.size(); i++) {
+                sb.append("## 第 ").append(i + 1).append(" 段\n")
+                  .append(segmentTexts.get(i)).append("\n\n");
+            }
+        }
+        sb.append("<no_think>");
+        return sb.toString();
+    }
+
+    /**
      * 摘要合并系统提示词（ContextCompactor L4 使用）。
      * 将新生成的摘要与语义相关的已有摘要合并为更精炼的摘要。
      */

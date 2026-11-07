@@ -13,6 +13,8 @@ import org.slf4j.LoggerFactory;
  * <ul>
  *   <li>{@code executionBackend} — 沙箱执行后端（{@link ExecutionBackend}），
  *       由 ToolCallExecutor 写入，{@code BashTool} / {@code FileSystemTools} / {@code GrepTool} 读取</li>
+ *   <li>{@code conversationId} — 当前会话 ID，由 ToolCallExecutor 写入，
+ *       {@code CatalogQueryTool} 读取（目录检索按会话隔离）</li>
  * </ul>
  *
  * <p>注意：工具执行统一在 {@code boundedElastic} 调度器上执行（同步路径在调用线程），
@@ -28,19 +30,26 @@ public final class ToolCallContext {
     private static final ThreadLocal<ToolCallContext> CONTEXT = new ThreadLocal<>();
 
     private final ExecutionBackend executionBackend;
+    private final String conversationId;
 
-    private ToolCallContext(ExecutionBackend executionBackend) {
+    private ToolCallContext(ExecutionBackend executionBackend, String conversationId) {
         this.executionBackend = executionBackend;
+        this.conversationId = conversationId;
     }
 
     /** 创建不含沙箱后端的空上下文 */
     public static ToolCallContext empty() {
-        return new ToolCallContext(null);
+        return new ToolCallContext(null, null);
     }
 
     /** 创建含沙箱后端的上下文 */
     public static ToolCallContext of(ExecutionBackend executionBackend) {
-        return new ToolCallContext(executionBackend);
+        return new ToolCallContext(executionBackend, null);
+    }
+
+    /** 创建含沙箱后端与会话 ID 的上下文 */
+    public static ToolCallContext of(ExecutionBackend executionBackend, String conversationId) {
+        return new ToolCallContext(executionBackend, conversationId);
     }
 
     /** 绑定到当前线程。引擎在工具执行前调用。 */
@@ -73,5 +82,19 @@ public final class ToolCallContext {
      */
     public static ExecutionBackend extractExecutionBackend() {
         return executionBackend();
+    }
+
+    /**
+     * 提取当前线程绑定的会话 ID（目录式压缩的 CatalogQueryTool 用于会话隔离）。
+     *
+     * @return 会话 ID；未绑定或未传入时返回 {@code null}
+     */
+    public static String currentConversationId() {
+        return current().conversationId;
+    }
+
+    /** 当前会话 ID 实例方法。 */
+    public String conversationId() {
+        return conversationId;
     }
 }

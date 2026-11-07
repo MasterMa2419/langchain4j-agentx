@@ -33,7 +33,7 @@ LangChain4j AgentX 是一款面向 Java 开发者的 AI Agent 开发框架。框
 | 同步与流式输出 | `call` / `stream` 双模式，流式基于 Reactor Flux，支持流式中途停止 |
 | 当前会话记忆 | `agentx_conversation` 记录每次调用边界；`agentx_session` 按 `original_messages`、`working_messages`、`offload_context` 三种状态键维护会话状态 |
 | 长期记忆 | 从 `original_messages` 异步抽取跨会话知识，写入外部 EmbeddingStore；每次调用前按 `userId` 语义检索注入 system prompt |
-| 上下文压缩 | 6 层渐进式压缩策略链 + 外层门禁 + `lastKeep` 保护区 + `context_reload` 工具回溯（详见下文与 [10-上下文压缩](docs/core/v1_0/10-上下文压缩.md)） |
+| 上下文压缩 | 6 层渐进式压缩策略链 + 外层门禁 + `lastKeep` 保护区 + `context_reload` 工具回溯；V1_0_M1 另提供目录式压缩（历史压成目录、原文无损入库、`catalog_search` / `catalog_load` 按需取回，详见下文与 [01-目录式上下文压缩](docs/core/v1_0_M1/01-目录式上下文压缩.md)） |
 | 结构化输出 | `RunnableParams.outputType(...)` 按单次调用启用 JSON 输出，不影响同一会话中的普通对话 |
 | 工具调度与 MCP | 原生 Function Calling + MCP 协议，工具执行由框架统一接管；支持 ToolSearch 按需发现 |
 | 运行时参数注入 | `RunnableParams` 动态覆盖工具参数，精准控制工具行为 |
@@ -119,6 +119,7 @@ ReactAgent agent = ReactAgent.builder()
         .dataSource(dataSource)                                  // 传入后按需初始化会话与追踪表
         .stateStore(new JdbcPauseStateStore(dataSource))         // 暂停快照持久化
         .contextPolicy(ContextPolicy.defaults())                 // 开启 6 层上下文压缩
+        // .catalogCompression(CatalogCompressionPolicy.defaults()) // 或目录式压缩：历史压成目录、原文无损入库（配置即优先于 contextPolicy）
         .askUser(true)                                           // 启用 HITL（内置 ask_user）
         .maxRounds(10)
         .build();
@@ -214,6 +215,20 @@ ReactAgent parent = ReactAgent.builder()
 
 即 **L1-L3 不调 LLM，L4-L6 调 LLM**；**L1-L4 处理历史区，L5-L6 处理当前任务区**。压缩后的工作视图覆盖写入 `working_messages`，被移出的原文保存在 `offload_context`，模型可通过 `context_reload` 工具按 uuid 取回。
 
+### 目录式压缩（V1_0_M1）
+
+在 Builder 上配置 `catalogCompression(...)` 即切换到目录式压缩，**未配置仍走上表的 L1-L6 策略链**（两者同时配置时目录式优先）：
+
+```java
+ReactAgent.builder()
+    .chatModel(chatModel)
+    .dataSource(dataSource)                              // 自动建 agentx_context_catalog 表
+    .catalogCompression(CatalogCompressionPolicy.defaults())
+    .build();
+```
+
+压缩时历史按轮次分段，**完整原文逐段存入 `agentx_context_catalog` 表（细节不丢失）**，上下文中只留一条 LLM 生成的语义目录（标题 + 关键词 + 说明 + detailId）；模型通过自动注入的 `catalog_search(keyword)` 检索条目、`catalog_load(detailId)` 取回原文。每次压缩只调 1 次 LLM（失败自动回退规则条目），入库失败的段放弃压缩——宁可不压，也不丢细节。详见 [01-目录式上下文压缩](docs/core/v1_0_M1/01-目录式上下文压缩.md)。
+
 调用边界独立成 `agentx_conversation` 表：每次 `call` / `stream` 开局写一行，终态回写状态、token 用量与最终回答，调用方查询「某次调用发生了什么」无需聚合 `agentx_session`。
 
 ## 文档导航
@@ -244,6 +259,12 @@ ReactAgent parent = ReactAgent.builder()
 | 20 | 沙箱隔离执行 | [20-沙箱隔离执行](docs/core/v1_0/20-沙箱隔离执行.md) |
 | 21 | 普通对话 Agent | [21-普通对话Agent](docs/core/v1_0/21-普通对话Agent.md) |
 
+V1_0_M1 增量文档放在 [docs/core/v1_0_M1](docs/core/v1_0_M1) 下：
+
+| # | 功能 | 文档 |
+|---|------|------|
+| 1 | 目录式上下文压缩 | [01-目录式上下文压缩](docs/core/v1_0_M1/01-目录式上下文压缩.md) |
+
 推荐阅读顺序：05 → 10 → 12 → 18 → 17 → 19 → 20。
 
 RAG 模块文档见 [docs/rag/README.md](docs/rag/README.md)。
@@ -258,6 +279,7 @@ RAG 模块文档见 [docs/rag/README.md](docs/rag/README.md)。
 | `MemoryTest` | 当前会话记忆不跨会话；长期记忆跨会话抽取、注入 |
 | `MultiTurnConversationTest` | 同一 `conversationId` 跨多轮复用会话状态 |
 | `CompressionLayerTest` | 6 层压缩策略、`working_messages` 覆盖写与 `offload_context` 留痕 |
+| `CatalogCompressionTest` | V1_0_M1 目录式压缩：`agentx_context_catalog` 原文落库、`catalog_search` / `catalog_load` 按需取回 |
 | `StructuredOutputSessionTest` | 同一会话中先普通回答、再切换结构化输出 |
 | `InterruptResumeSessionTest` | `USER_INTERRUPT` / `HITL_TOOL_REQUEST` 暂停恢复与会话落库 |
 | `SubAgentSessionTest` | SubAgent 流式委派时，只有父 Agent 写 `agentx_session` |

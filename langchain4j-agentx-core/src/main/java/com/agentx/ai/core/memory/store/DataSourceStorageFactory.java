@@ -1,5 +1,7 @@
 package com.agentx.ai.core.memory.store;
 
+import com.agentx.ai.core.context.compress.catalog.CatalogStore;
+import com.agentx.ai.core.context.compress.catalog.JdbcCatalogStore;
 import com.agentx.ai.core.interrupt.JdbcPauseStateStore;
 import com.agentx.ai.core.interrupt.PauseStateStore;
 import com.agentx.ai.core.trace.TraceStore;
@@ -83,6 +85,21 @@ public class DataSourceStorageFactory {
         JdbcPauseStateStore store = new JdbcPauseStateStore(dataSource);
         store.initialize();
         log.info("Created and initialized PauseStateStore (agentx_pause_state table)");
+        return store;
+    }
+
+    /**
+     * 基于 DataSource 创建 CatalogStore（V1_0_M1 目录式上下文压缩）。
+     *
+     * 自动创建 {@code agentx_context_catalog} 表，保存压缩段原文与目录条目。
+     *
+     * @param dataSource 数据源
+     * @return CatalogStore 实例
+     */
+    public static CatalogStore createCatalogStore(DataSource dataSource) {
+        JdbcCatalogStore store = new JdbcCatalogStore(dataSource);
+        store.initialize();
+        log.info("Created and initialized CatalogStore (agentx_context_catalog table)");
         return store;
     }
 }
