@@ -2,7 +2,7 @@
 
 基于 LangChain4j 的智能体（Agent）开发框架，提供 ReAct 执行引擎、当前会话记忆、长期记忆、上下文压缩、工具调度、Human-in-the-Loop 等核心能力，帮助开发者快速构建可落地的 Java Agent。
 
-> 当前版本：**1.0.0**
+> 当前版本：**1.0.1**
 >
 > JDK 21+ | Spring Boot 3.5.x | LangChain4j 1.19.0
 
@@ -80,7 +80,7 @@ mvn clean install -DskipTests
 <dependency>
     <groupId>com.agentx.ai</groupId>
     <artifactId>langchain4j-agentx-core</artifactId>
-    <version>1.0.0</version>
+    <version>1.0.1</version>
 </dependency>
 ```
 
