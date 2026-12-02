@@ -9,12 +9,14 @@ import com.agentx.ai.core.interrupt.PauseReason;
 import com.agentx.ai.core.model.AgentResult;
 import com.agentx.ai.core.model.AgentStreamEvent;
 import com.agentx.ai.core.model.AgentTool;
+import com.agentx.ai.core.model.AgentExecutionContext;
 import com.agentx.ai.core.model.PendingToolCall;
 import com.agentx.ai.core.model.PauseState;
 import com.agentx.ai.core.prompt.PromptConstants;
 import com.agentx.ai.core.model.RunnableParams;
 import com.agentx.ai.core.model.ThinkingMode;
 import com.agentx.ai.core.hook.AgentHook;
+import com.agentx.ai.core.hook.AgentRunListener;
 import com.agentx.ai.core.hook.HookManager;
 import com.agentx.ai.core.hook.AfterCallEvent;
 import com.agentx.ai.core.hook.AfterReasoningEvent;
@@ -93,6 +95,7 @@ public class AgentLoopExecutor {
     private final MemoryInjector memoryInjector;
     private final LoopMessageBuilder messageBuilder;
     private final HookManager hookManager;
+    private final AgentRunListener runListener;
     private final ThinkingMode thinkingMode;
     private final ThinkingModeProcessor thinkingModeProcessor;
     private final ToolCallExecutor toolCallExecutor;
@@ -126,6 +129,7 @@ public class AgentLoopExecutor {
         this.hookManager = builder.hooks != null && !builder.hooks.isEmpty()
                 ? new HookManager(builder.hooks)
                 : HookManager.EMPTY;
+        this.runListener = builder.runListener;
 
         // 构建 tool lookup Map（包含所有工具：alwaysLoad + deferred）
         Map<String, AgentTool> map = new HashMap<>();
@@ -197,6 +201,7 @@ public class AgentLoopExecutor {
         private DeferredToolRegistry deferredToolRegistry;
         private TraceStore traceStore;
         private PauseStateStore stateStore;
+        private AgentRunListener runListener;
 
         public Builder maxRounds(int v) {
             this.maxRounds = v;
@@ -293,6 +298,11 @@ public class AgentLoopExecutor {
             return this;
         }
 
+        public Builder runListener(AgentRunListener v) {
+            this.runListener = v;
+            return this;
+        }
+
         public AgentLoopExecutor build() {
             Objects.requireNonNull(chatModel, "chatModel must not be null");
             return new AgentLoopExecutor(this);
@@ -329,6 +339,7 @@ public class AgentLoopExecutor {
         execCtx.setNewMsgStartIndex(built.newMsgStartIndex());
         execCtx.setOriginalMessagesSnapshot(new ArrayList<>(messages));
         sessionPersister.initSession(execCtx, params, query);
+        notifyRootStarted(execCtx);
         AtomicLong roundCounter = new AtomicLong(0);
 
         if (!hookManager.isEmpty()) {
@@ -439,6 +450,7 @@ public class AgentLoopExecutor {
         execCtx.setNewMsgStartIndex(state.getMessages().size());
         execCtx.setOriginalMessagesSnapshot(new ArrayList<>(messages));
         String effectiveQuery = sessionPersister.initSessionFromResume(execCtx, state, resumeQuery);
+        notifyRootStarted(execCtx);
 
         if (!hookManager.isEmpty()) {
             hookManager.fireEvent(new BeforeCallEvent(execCtx));
@@ -514,6 +526,7 @@ public class AgentLoopExecutor {
         execCtx.setMessages(messages);
         execCtx.setEmitter(sink::tryEmitNext);
         sessionPersister.initSession(execCtx, params, query);
+        notifyRootStarted(execCtx);
         if (!hookManager.isEmpty()) {
             hookManager.fireEvent(new BeforeCallEvent(execCtx));
         }
@@ -562,6 +575,7 @@ public class AgentLoopExecutor {
         execCtx.setNewMsgStartIndex(state.getMessages().size());
         execCtx.setOriginalMessagesSnapshot(new ArrayList<>(messages));
         String effectiveQuery = sessionPersister.initSessionFromResume(execCtx, state, resumeQuery);
+        notifyRootStarted(execCtx);
 
         if (!hookManager.isEmpty()) {
             hookManager.fireEvent(new BeforeCallEvent(execCtx));
@@ -619,9 +633,56 @@ public class AgentLoopExecutor {
      * SandboxHook 依赖此事件释放容器资源。
      */
     private void fireAfterCallOnce(AgentRuntimeContext execCtx, String answer, long durationMs) {
-        if (!hookManager.isEmpty() && execCtx.tryFireAfterCall()) {
+        if (!execCtx.tryFireAfterCall()) {
+            return;
+        }
+        if (!hookManager.isEmpty()) {
             hookManager.fireEvent(new AfterCallEvent(execCtx, answer, durationMs));
         }
+        notifyRootFinished(execCtx, answer);
+    }
+
+    private void notifyRootStarted(AgentRuntimeContext execCtx) {
+        AgentExecutionContext context = execCtx.getParams() != null
+                ? execCtx.getParams().getExecutionContext() : null;
+        if (context == null || !context.isRoot()) {
+            return;
+        }
+        AgentRunListener listener = rootListener(execCtx);
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.onAgentStarted(context, execCtx.getQuery());
+        } catch (Exception e) {
+            log.warn("AgentRunListener onAgentStarted 执行失败", e);
+        }
+    }
+
+    private void notifyRootFinished(AgentRuntimeContext execCtx, String answer) {
+        AgentExecutionContext context = execCtx.getParams() != null
+                ? execCtx.getParams().getExecutionContext() : null;
+        if (context == null || !context.isRoot()) {
+            return;
+        }
+        AgentRunListener listener = rootListener(execCtx);
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.onAgentFinished(context, execCtx.getQuery(),
+                    execCtx.getTerminalStatus() != null ? execCtx.getTerminalStatus() : "unknown",
+                    answer);
+        } catch (Exception e) {
+            log.warn("AgentRunListener onAgentFinished 执行失败", e);
+        }
+    }
+
+    private AgentRunListener rootListener(AgentRuntimeContext execCtx) {
+        if (execCtx.getParams() != null && execCtx.getParams().getRunListener() != null) {
+            return execCtx.getParams().getRunListener();
+        }
+        return runListener;
     }
 
     /**

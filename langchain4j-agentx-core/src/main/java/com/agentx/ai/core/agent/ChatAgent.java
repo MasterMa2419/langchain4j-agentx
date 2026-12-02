@@ -11,6 +11,7 @@ import com.agentx.ai.core.model.AgentResult;
 import com.agentx.ai.core.model.AgentStreamEvent;
 import com.agentx.ai.core.model.AgentTool;
 import com.agentx.ai.core.model.RunnableParams;
+import com.agentx.ai.core.model.SubAgentPolicy;
 import com.agentx.ai.core.model.ThinkingMode;
 import com.agentx.ai.core.trace.TraceStore;
 import dev.langchain4j.model.chat.ChatModel;
@@ -196,8 +197,7 @@ public class ChatAgent implements Agent {
     // ==================== SubAgent 模式 ====================
 
     /**
-     * 返回注册的基础工具清单（SubAgent 校验依赖此约定：作为子代理时不得携带
-     * {@code call_*} / {@code ask_user} 这类需要父引擎能力的工具）。
+     * 返回注册的基础工具清单，供 SubAgent 策略校验与运行时内省使用。
      */
     @Override
     public List<AgentTool> getTools() {
@@ -207,12 +207,17 @@ public class ChatAgent implements Agent {
     /**
      * 配置为 SubAgent 模式（由父 Agent 的 build() 在 wrap supplier 中调用）。
      * <p>
-     * - 禁用 session：不记录 agentx_session，父 Agent 是唯一的会话持久化边界<br>
+     * - 默认禁用 session；隔离子会话策略下保留独立 agentx_session<br>
      * - 注入父 TraceStore：复用父 Agent 的 trace 审计（受父 enableTrace 控制，null 则不记录）
      */
     @Override
     public void configureAsSubAgent(TraceStore parentTraceStore) {
-        this.enableSession = false;
+        configureAsSubAgent(parentTraceStore, SubAgentPolicy.LEGACY);
+    }
+
+    @Override
+    public void configureAsSubAgent(TraceStore parentTraceStore, SubAgentPolicy policy) {
+        this.enableSession = policy.isIsolatedSession();
         this.traceStore = parentTraceStore;
     }
 

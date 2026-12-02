@@ -1,6 +1,8 @@
 package com.agentx.ai.core.model;
 
+import com.agentx.ai.core.hook.AgentRunListener;
 import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 import java.util.Collections;
@@ -32,13 +34,17 @@ public class RunnableParams {
     private final Map<String, Object> customParams;
     private final Map<String, Object> toolParams;
     private final OutputType outputType;
+    private final AgentExecutionContext executionContext;
+    private final AgentRunListener runListener;
 
     private RunnableParams(Builder builder) {
         this.conversationId = builder.conversationId;
         this.userId = builder.userId;
-        this.customParams = Collections.unmodifiableMap(builder.customParams);
-        this.toolParams = Collections.unmodifiableMap(builder.toolParams);
+        this.customParams = Collections.unmodifiableMap(new HashMap<>(builder.customParams));
+        this.toolParams = Collections.unmodifiableMap(new HashMap<>(builder.toolParams));
         this.outputType = builder.outputType;
+        this.executionContext = builder.executionContext;
+        this.runListener = builder.runListener;
     }
 
     @JsonCreator
@@ -47,7 +53,8 @@ public class RunnableParams {
             @JsonProperty("userId") String userId,
             @JsonProperty("customParams") Map<String, Object> customParams,
             @JsonProperty("toolParams") Map<String, Object> toolParams,
-            @JsonProperty("outputType") OutputType outputType) {
+            @JsonProperty("outputType") OutputType outputType,
+            @JsonProperty("executionContext") AgentExecutionContext executionContext) {
         this.conversationId = conversationId;
         this.userId = userId;
         this.customParams = customParams != null
@@ -55,6 +62,8 @@ public class RunnableParams {
         this.toolParams = toolParams != null
                 ? Collections.unmodifiableMap(new HashMap<>(toolParams)) : Collections.emptyMap();
         this.outputType = outputType;
+        this.executionContext = executionContext;
+        this.runListener = null;
     }
 
     public static Builder builder() {
@@ -85,6 +94,26 @@ public class RunnableParams {
         return outputType;
     }
 
+    public AgentExecutionContext getExecutionContext() {
+        return executionContext;
+    }
+
+    @JsonIgnore
+    public AgentRunListener getRunListener() {
+        return runListener;
+    }
+
+    public Builder toBuilder() {
+        return new Builder()
+                .conversationId(conversationId)
+                .userId(userId)
+                .addParams(customParams)
+                .addToolParams(toolParams)
+                .outputType(outputType)
+                .executionContext(executionContext)
+                .runListener(runListener);
+    }
+
     @SuppressWarnings("unchecked")
     public <T> T getParam(String key) {
         return (T) customParams.get(key);
@@ -109,12 +138,13 @@ public class RunnableParams {
             Objects.equals(userId, that.userId) &&
             Objects.equals(customParams, that.customParams) &&
             Objects.equals(toolParams, that.toolParams) &&
-            Objects.equals(outputType, that.outputType);
+            Objects.equals(outputType, that.outputType) &&
+            Objects.equals(executionContext, that.executionContext);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(conversationId, userId, customParams, toolParams, outputType);
+        return Objects.hash(conversationId, userId, customParams, toolParams, outputType, executionContext);
     }
 
     @Override
@@ -125,6 +155,7 @@ public class RunnableParams {
             ", customParams=" + customParams +
             ", toolParams=" + toolParams +
             ", outputType=" + outputType +
+            ", executionContext=" + executionContext +
             '}';
     }
 
@@ -134,6 +165,8 @@ public class RunnableParams {
         private final Map<String, Object> customParams = new HashMap<>();
         private final Map<String, Object> toolParams = new HashMap<>();
         private OutputType outputType;
+        private AgentExecutionContext executionContext;
+        private AgentRunListener runListener;
 
         public Builder conversationId(String conversationId) {
             this.conversationId = conversationId;
@@ -176,6 +209,16 @@ public class RunnableParams {
 
         public Builder outputType(Class<?> clazz) {
             this.outputType = OutputType.of(clazz);
+            return this;
+        }
+
+        public Builder executionContext(AgentExecutionContext executionContext) {
+            this.executionContext = executionContext;
+            return this;
+        }
+
+        public Builder runListener(AgentRunListener runListener) {
+            this.runListener = runListener;
             return this;
         }
 

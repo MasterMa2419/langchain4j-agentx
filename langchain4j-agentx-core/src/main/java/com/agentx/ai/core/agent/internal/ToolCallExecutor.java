@@ -113,11 +113,8 @@ public class ToolCallExecutor {
         try {
             // 绑定工具执行上下文（沙箱后端 + SubAgent 父上下文），执行完清理
             ToolCallContext toolContext = buildToolContext(runtimeCtx);
-            Sinks.Many<AgentStreamEvent> subAgentSink = sink;
-            RunnableParams subAgentParams = params;
-            if (sink != null) {
-                SubAgentTool.ContextHolder.set(sink, params);
-            }
+            SubAgentTool.ContextHolder.Snapshot previousSubAgentContext =
+                    SubAgentTool.ContextHolder.set(sink, params);
 
             String effectiveArgs = argsJson;
             try {
@@ -143,9 +140,7 @@ public class ToolCallExecutor {
                         null);
             } finally {
                 ToolCallContext.clear();
-                if (sink != null) {
-                    SubAgentTool.ContextHolder.clear();
-                }
+                SubAgentTool.ContextHolder.restore(previousSubAgentContext);
             }
         } catch (Exception e) {
             log.error("Tool '{}' execution failed: {}", toolName, e.getMessage(), e);

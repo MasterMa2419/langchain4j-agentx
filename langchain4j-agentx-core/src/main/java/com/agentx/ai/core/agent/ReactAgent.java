@@ -26,10 +26,13 @@ import com.agentx.ai.core.interrupt.PauseReason;
 import com.agentx.ai.core.model.AgentResult;
 import com.agentx.ai.core.model.AgentStreamEvent;
 import com.agentx.ai.core.model.AgentTool;
+import com.agentx.ai.core.model.AgentExecutionContext;
 import com.agentx.ai.core.model.PauseState;
 import com.agentx.ai.core.model.RunnableParams;
+import com.agentx.ai.core.model.SubAgentPolicy;
 import com.agentx.ai.core.model.ThinkingMode;
 import com.agentx.ai.core.hook.AgentHook;
+import com.agentx.ai.core.hook.AgentRunListener;
 import com.agentx.ai.core.memory.LongTermMemoryConfig;
 import com.agentx.ai.core.memory.LongTermMemoryManager;
 import com.agentx.ai.core.memory.store.DataSourceStorageFactory;
@@ -109,6 +112,7 @@ public class ReactAgent implements Agent {
     private final DeferredToolRegistry deferredToolRegistry;
     private TraceStore traceStore;
     private final boolean enableTrace;
+    private final AgentRunListener runListener;
 
     /**
      * Agent 暂停状态存储。默认内存实现，可通过 {@link Builder#stateStore(PauseStateStore)} 自定义。
@@ -159,6 +163,7 @@ public class ReactAgent implements Agent {
         this.sandboxManager = buildSandboxManager(builder);
         this.traceStore = traceStore;
         this.enableTrace = builder.enableTrace;
+        this.runListener = builder.runListener;
         this.stateStore = stateStore;
     }
 
@@ -223,7 +228,8 @@ public class ReactAgent implements Agent {
                 .askUserToolName(askUserToolNameFromIntercepts())
                 .interceptToolNames(interceptToolNames)
                 .thinkingMode(thinkingMode)
-                .maxRetries(maxRetries);
+                .maxRetries(maxRetries)
+                .runListener(runListener);
 
         // 上下文压缩（可选，按需引入 ContextCompactionHook）
         // 目录式压缩（V1_0_M1）优先：配置了 catalogCompression 且存储可用时走目录逻辑，否则走 L1-L6 策略链
@@ -293,6 +299,18 @@ public class ReactAgent implements Agent {
         return null;
     }
 
+    private RunnableParams prepareParams(RunnableParams params) {
+        RunnableParams effective = params != null ? params : RunnableParams.empty();
+        if (effective.getExecutionContext() != null) {
+            return effective;
+        }
+        AgentExecutionContext context = AgentExecutionContext.root(effective.getConversationId(), name);
+        return effective.toBuilder()
+                .executionContext(context)
+                .runListener(runListener)
+                .build();
+    }
+
     /**
      * 同步调用 Agent
      *
@@ -311,10 +329,7 @@ public class ReactAgent implements Agent {
      * @return Agent 响应文本
      */
     public String call(String query, RunnableParams params) {
-        if (params == null) {
-            params = RunnableParams.empty();
-        }
-        AgentResult result = createExecutor().call(query, params);
+        AgentResult result = createExecutor().call(query, prepareParams(params));
         return result.answer();
     }
 
@@ -336,10 +351,7 @@ public class ReactAgent implements Agent {
      * @return 文本流（过滤掉暂停事件）
      */
     public Flux<String> stream(String query, RunnableParams params) {
-        if (params == null) {
-            params = RunnableParams.empty();
-        }
-        return createExecutor().stream(query, params)
+        return createExecutor().stream(query, prepareParams(params))
                 .filter(e -> e instanceof AgentStreamEvent.Text)
                 .map(e -> ((AgentStreamEvent.Text) e).content());
     }
@@ -354,10 +366,7 @@ public class ReactAgent implements Agent {
      * @return AgentResult（Completed 或 Paused）
      */
     public AgentResult callForResult(String query, RunnableParams params) {
-        if (params == null) {
-            params = RunnableParams.empty();
-        }
-        return createExecutor().call(query, params);
+        return createExecutor().call(query, prepareParams(params));
     }
 
     /**
@@ -368,10 +377,7 @@ public class ReactAgent implements Agent {
      * @return AgentStreamEvent 流
      */
     public Flux<AgentStreamEvent> streamForResult(String query, RunnableParams params) {
-        if (params == null) {
-            params = RunnableParams.empty();
-        }
-        return createExecutor().stream(query, params);
+        return createExecutor().stream(query, prepareParams(params));
     }
 
     // ==================== 恢复 API ====================
@@ -537,13 +543,18 @@ public class ReactAgent implements Agent {
     /**
      * 配置为 SubAgent 模式（由父 Agent 的 build() 在 wrap supplier 中调用）。
      * <p>
-     * - 禁用 session：不记录 agentx_session<br>
+     * - 默认禁用 session；隔离子会话策略下保留独立 agentx_session<br>
      * - 注入父 TraceStore：复用父 Agent 的 trace 审计（受父 enableTrace 控制，null 则不记录）<br>
      * - 长期记忆天然无：SubAgent 不持有 LongTermMemoryManager
      */
     @Override
     public void configureAsSubAgent(TraceStore parentTraceStore) {
-        this.enableSession = false;
+        configureAsSubAgent(parentTraceStore, SubAgentPolicy.LEGACY);
+    }
+
+    @Override
+    public void configureAsSubAgent(TraceStore parentTraceStore, SubAgentPolicy policy) {
+        this.enableSession = policy.isIsolatedSession();
         this.traceStore = parentTraceStore;
     }
 
@@ -626,7 +637,8 @@ public class ReactAgent implements Agent {
         private final List<AgentTool> pendingDeferredTools = new ArrayList<>();
         private boolean enableTrace = true;
         private PauseStateStore stateStore;
-        private final List<Supplier<? extends Agent>> subAgentProviders = new ArrayList<>();
+        private AgentRunListener runListener;
+        private final List<SubAgentRegistration> subAgentRegistrations = new ArrayList<>();
 
         public Builder name(String name) {
             this.name = name;
@@ -869,12 +881,27 @@ public class ReactAgent implements Agent {
          * 注册子 Agent（任意 {@link Agent} 实现：{@link ReactAgent} 或 {@link ChatAgent}）。
          * <p>
          * 子 Agent 会被包装为 {@code call_{name}} 工具，主 Agent 的 LLM 根据描述自动决定是否委派。
-         * 子代理在委派前会被框架切到 SubAgent 模式（关闭自身会话持久化、复用父 TraceStore）。
+         * 子代理在委派前会被框架切到 SubAgent 模式（默认关闭自身会话持久化、复用父 TraceStore）。
          *
          * @param agentProvider 子 Agent 工厂（每次调用创建新实例，保证线程安全）
          */
         public Builder subAgent(Supplier<? extends Agent> agentProvider) {
-            this.subAgentProviders.add(agentProvider);
+            return subAgent(agentProvider, SubAgentPolicy.LEGACY);
+        }
+
+        /**
+         * 按策略注册子 Agent；{@link SubAgentPolicy#isolatedNested()} 可开启多层嵌套和隔离子会话。
+         */
+        public Builder subAgent(Supplier<? extends Agent> agentProvider, SubAgentPolicy policy) {
+            if (agentProvider == null || policy == null) {
+                throw new IllegalArgumentException("subAgent provider 和 policy 不能为空");
+            }
+            this.subAgentRegistrations.add(new SubAgentRegistration(agentProvider, policy));
+            return this;
+        }
+
+        public Builder runListener(AgentRunListener runListener) {
+            this.runListener = runListener;
             return this;
         }
 
@@ -956,25 +983,31 @@ public class ReactAgent implements Agent {
 
             // 处理 SubAgent：调一次 supplier 提取 name/description，注册为工具
             final TraceStore subAgentTraceStore = this.enableTrace ? traceStore : null;
-            for (Supplier<? extends Agent> provider : subAgentProviders) {
-                Agent prototype = provider.get();
+            for (SubAgentRegistration registration : subAgentRegistrations) {
+                Agent prototype = registration.provider().get();
                 String agentName = prototype.getName();
                 String agentDesc = prototype.getDescription();
                 if (agentName == null || agentName.isBlank()) {
                     throw new IllegalArgumentException("SubAgent 必须设置 name");
                 }
                 Supplier<Agent> wrappedProvider = () -> {
-                    Agent agent = provider.get();
-                    agent.configureAsSubAgent(subAgentTraceStore);
+                    Agent agent = registration.provider().get();
+                    agent.configureAsSubAgent(subAgentTraceStore, registration.policy());
                     return agent;
                 };
-                tools.add(SubAgentTool.create(agentName, agentDesc, wrappedProvider));
+                tools.add(SubAgentTool.create(agentName, agentDesc, wrappedProvider, registration.policy()));
             }
 
             return new ReactAgent(this, sessionMessageStore, conversationStore,
                     longTermMemoryManager, traceStore,
                     catalogStore,
                     stateStore != null ? stateStore : new InMemoryPauseStateStore());
+        }
+
+        private record SubAgentRegistration(
+                Supplier<? extends Agent> provider,
+                SubAgentPolicy policy
+        ) {
         }
     }
 }

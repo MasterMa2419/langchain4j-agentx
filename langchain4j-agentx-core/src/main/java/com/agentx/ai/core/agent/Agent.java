@@ -4,6 +4,7 @@ import com.agentx.ai.core.model.AgentResult;
 import com.agentx.ai.core.model.AgentStreamEvent;
 import com.agentx.ai.core.model.AgentTool;
 import com.agentx.ai.core.model.RunnableParams;
+import com.agentx.ai.core.model.SubAgentPolicy;
 import com.agentx.ai.core.trace.TraceStore;
 import reactor.core.publisher.Flux;
 
@@ -90,20 +91,30 @@ public interface Agent {
 
     /**
      * 本 Agent 的能力清单（工具定义）。
-     * <p>用于 SubAgent 委派前的合规校验（禁止嵌套 SubAgent / AskUser）与运行时内省。
+     * <p>用于 SubAgent 委派前的策略校验与运行时内省。
      * 未注册工具的实现返回空列表。
      */
     List<AgentTool> getTools();
 
     /**
      * 框架内部使用：本 Agent 被注册为 SubAgent 时，由父 Agent 在委派前调用。
-     * <p>实现类应关闭自身会话持久化（避免子代理写父会话边界之外的 agentx_session），
+     * <p>默认关闭自身会话持久化；隔离子会话策略下可保留独立持久化，
      * 并复用父 Agent 的 TraceStore（受父 enableTrace 控制，null 则不记录）。
      *
      * @param parentTraceStore 父 Agent 的 TraceStore，父未开启 trace 时为 null
      */
     default void configureAsSubAgent(TraceStore parentTraceStore) {
         // 默认无操作
+    }
+
+    /**
+     * 按委派策略配置 SubAgent 模式。
+     *
+     * @param parentTraceStore 父 Agent 的 TraceStore
+     * @param policy           当前委派边的策略
+     */
+    default void configureAsSubAgent(TraceStore parentTraceStore, SubAgentPolicy policy) {
+        configureAsSubAgent(parentTraceStore);
     }
 
     /**

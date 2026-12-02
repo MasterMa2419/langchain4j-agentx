@@ -33,10 +33,16 @@ public class AgentTool {
 
     private final ToolSpecification toolDefinition;
     private final ToolExecutor toolExecutor;
+    private final boolean subAgent;
 
     public AgentTool(ToolSpecification toolDefinition, ToolExecutor toolExecutor) {
+        this(toolDefinition, toolExecutor, false);
+    }
+
+    public AgentTool(ToolSpecification toolDefinition, ToolExecutor toolExecutor, boolean subAgent) {
         this.toolDefinition = Objects.requireNonNull(toolDefinition, "toolDefinition must not be null");
         this.toolExecutor = Objects.requireNonNull(toolExecutor, "toolExecutor must not be null");
+        this.subAgent = subAgent;
     }
 
     public ToolSpecification getToolDefinition() {
@@ -49,6 +55,10 @@ public class AgentTool {
 
     public String getName() {
         return toolDefinition.name();
+    }
+
+    public boolean isSubAgent() {
+        return subAgent;
     }
 
     /**

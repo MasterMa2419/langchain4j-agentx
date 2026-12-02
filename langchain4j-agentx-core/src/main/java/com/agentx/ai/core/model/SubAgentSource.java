@@ -8,8 +8,14 @@ package com.agentx.ai.core.model;
  *
  * @param agentName  子 Agent 类型名称（如 "expert"、"analyst"）
  * @param subAgentId 本次调用实例唯一 ID（区分并发场景，如研讨会中多个 analyst 同时运行）
+ * @param path       完整 Agent 路径，例如 master/rag_agent/document_agent
  */
 public record SubAgentSource(
         String agentName,
-        String subAgentId
-) {}
+        String subAgentId,
+        String path
+) {
+    public SubAgentSource(String agentName, String subAgentId) {
+        this(agentName, subAgentId, agentName);
+    }
+}

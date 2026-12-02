@@ -2,7 +2,7 @@
 
 基于 LangChain4j 的智能体（Agent）开发框架，提供 ReAct 执行引擎、当前会话记忆、长期记忆、上下文压缩、工具调度、Human-in-the-Loop 等核心能力，帮助开发者快速构建可落地的 Java Agent。
 
-> 当前版本：**1.0.1**
+> 当前版本：**1.0.2**
 >
 > JDK 21+ | Spring Boot 3.5.x | LangChain4j 1.19.0
 
@@ -80,7 +80,7 @@ mvn clean install -DskipTests
 <dependency>
     <groupId>com.agentx.ai</groupId>
     <artifactId>langchain4j-agentx-core</artifactId>
-    <version>1.0.1</version>
+    <version>1.0.2</version>
 </dependency>
 ```
 
@@ -253,7 +253,7 @@ ReactAgent.builder()
 | 14 | DeepSeek-V4 兼容 | [14-DeepSeek-V4兼容](docs/core/v1_0/14-DeepSeek-V4兼容.md) |
 | 15 | TodoWrite 任务追踪 | [15-TodoWrite任务追踪](docs/core/v1_0/15-TodoWrite任务追踪.md) |
 | 16 | TraceAudit 追踪审计 | [16-TraceAudit追踪审计](docs/core/v1_0/16-TraceAudit追踪审计.md) |
-| 17 | SubAgent 子代理 | [17-SubAgent子代理](docs/core/v1_0/17-SubAgent子代理.md) |
+| 17 | SubAgent 子代理与嵌套执行树 | [17-SubAgent子代理](docs/core/v1_0/17-SubAgent子代理.md) |
 | 18 | 中断与恢复 | [18-中断与恢复](docs/core/v1_0/18-中断与恢复.md) |
 | 19 | Hook 机制 | [19-Hook机制](docs/core/v1_0/19-Hook机制.md) |
 | 20 | 沙箱隔离执行 | [20-沙箱隔离执行](docs/core/v1_0/20-沙箱隔离执行.md) |

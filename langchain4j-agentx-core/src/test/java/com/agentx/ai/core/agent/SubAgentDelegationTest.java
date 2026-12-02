@@ -1,9 +1,12 @@
 package com.agentx.ai.core.agent;
 
 import com.agentx.ai.core.chatmodels.AgentModels;
+import com.agentx.ai.core.hook.AgentRunListener;
+import com.agentx.ai.core.model.AgentExecutionContext;
 import com.agentx.ai.core.model.AgentStreamEvent;
 import com.agentx.ai.core.model.AgentTool;
 import com.agentx.ai.core.model.RunnableParams;
+import com.agentx.ai.core.model.SubAgentPolicy;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.data.message.AiMessage;
@@ -29,8 +32,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <ul>
  *   <li>父 Agent 注册出 {@code call_{name}} 工具</li>
  *   <li>父 Agent 委派后，子 Agent 收到透传消息并单轮收敛</li>
- *   <li>SubAgent 模式：子代理会话持久化被关闭（父 Agent 是唯一的会话边界）</li>
- *   <li>流式父 Agent 会把子代理事件打上 source 标签转发</li>
+ *   <li>旧策略原子代理会话持久化关闭，新策略支持多层嵌套与隔离子会话</li>
+ *   <li>流式父 Agent 会把子代理事件打上 source 标签和完整路径转发</li>
  *   <li>ReactAgent 子代理委派行为不回归</li>
  * </ul>
  */
@@ -41,9 +44,15 @@ class SubAgentDelegationTest {
 
         final List<ChatRequest> requests = new CopyOnWriteArrayList<>();
         private final String toolName;
+        private final String finalAnswer;
 
         DelegatingParentModel(String toolName) {
+            this(toolName, "delegated-ok");
+        }
+
+        DelegatingParentModel(String toolName, String finalAnswer) {
             this.toolName = toolName;
+            this.finalAnswer = finalAnswer;
         }
 
         @Override
@@ -88,9 +97,9 @@ class SubAgentDelegationTest {
                                 .build())
                         .build());
             } else {
-                handler.onPartialResponse("delegated-ok");
+                handler.onPartialResponse(finalAnswer);
                 handler.onCompleteResponse(ChatResponse.builder()
-                        .aiMessage(AiMessage.from("delegated-ok"))
+                        .aiMessage(AiMessage.from(finalAnswer))
                         .build());
             }
         }
@@ -101,9 +110,15 @@ class SubAgentDelegationTest {
 
         final List<ChatRequest> requests = new CopyOnWriteArrayList<>();
         private final String answer;
+        private final boolean fail;
 
         RecordingChildModel(String answer) {
+            this(answer, false);
+        }
+
+        RecordingChildModel(String answer, boolean fail) {
             this.answer = answer;
+            this.fail = fail;
         }
 
         @Override
@@ -129,17 +144,42 @@ class SubAgentDelegationTest {
         @Override
         public ChatResponse doChat(ChatRequest request) {
             requests.add(request);
+            if (fail) {
+                throw new IllegalStateException("child-boom");
+            }
             return ChatResponse.builder().aiMessage(AiMessage.from(answer)).build();
         }
 
         @Override
         public void doChat(ChatRequest request, StreamingChatResponseHandler handler) {
             requests.add(request);
+            if (fail) {
+                handler.onError(new IllegalStateException("child-boom"));
+                return;
+            }
             handler.onPartialResponse(answer.substring(0, Math.max(1, answer.length() / 2)));
             handler.onPartialResponse(answer.substring(Math.max(1, answer.length() / 2)));
             handler.onCompleteResponse(ChatResponse.builder()
                     .aiMessage(AiMessage.from(answer))
                     .build());
+        }
+    }
+
+    static final class RecordingRunListener implements AgentRunListener {
+        final List<AgentExecutionContext> started = new CopyOnWriteArrayList<>();
+        final List<AgentExecutionContext> finished = new CopyOnWriteArrayList<>();
+        final List<String> statuses = new CopyOnWriteArrayList<>();
+
+        @Override
+        public void onAgentStarted(AgentExecutionContext context, String query) {
+            started.add(context);
+        }
+
+        @Override
+        public void onAgentFinished(AgentExecutionContext context, String query,
+                                    String status, String answer) {
+            finished.add(context);
+            statuses.add(status);
         }
     }
 
@@ -250,30 +290,150 @@ class SubAgentDelegationTest {
     }
 
     @Test
-    void chatSubAgent_withNestedSubAgentTool_isRejectedByGuard() {
+    void reactSubAgent_withNestedSubAgent_isRejectedByLegacyPolicy() {
         RecordingChildModel childModel = new RecordingChildModel("不应该被调用");
+        RecordingChildModel innerModel = new RecordingChildModel("不应该被调用");
 
-        // 违规子代理：注册了 call_inner（嵌套 SubAgent 语义，父引擎才能提供的能力）
-        AgentTool nested = new AgentTool(
-                ToolSpecification.builder().name("call_inner").description("嵌套子代理").build(),
-                (request, memoryId) -> "should-not-run");
+        ReactAgent worker = ReactAgent.builder()
+                .name("worker")
+                .description("通用子代理")
+                .models(AgentModels.of(childModel))
+                .subAgent(() -> ChatAgent.builder()
+                        .name("inner")
+                        .description("内层子代理")
+                        .models(AgentModels.of(innerModel))
+                        .build())
+                .build();
 
         ReactAgent parent = ReactAgent.builder()
+                .name("root")
                 .models(AgentModels.of(new DelegatingParentModel("call_worker")))
-                .subAgent(() -> ChatAgent.builder()
-                        .name("worker")
-                        .description("通用子代理")
-                        .models(AgentModels.of(childModel))
-                        .tools(nested)
-                        .build())
+                .subAgent(() -> worker)
                 .build();
 
         String answer = parent.call("干点活",
                 RunnableParams.builder().conversationId("conv_guard").build());
 
-        // 合规校验在委派入口拦下（转成工具错误结果），父 Agent 仍正常收敛，子代理从未被调用
         assertThat(answer).contains("delegated-ok");
         assertThat(childModel.requests).isEmpty();
+        assertThat(innerModel.requests).isEmpty();
+    }
+
+    @Test
+    void nestedSubAgents_useIsolatedSessions_andPreserveEventPath() {
+        RecordingChildModel innerModel = new RecordingChildModel("inner-done");
+        InMemorySessionStore innerStore = new InMemorySessionStore();
+        ChatAgent inner = ChatAgent.builder()
+                .name("inner")
+                .description("内层子代理")
+                .models(AgentModels.of(innerModel))
+                .sessionMessageStore(innerStore)
+                .build();
+
+        DelegatingParentModel workerModel = new DelegatingParentModel("call_inner", "worker-done");
+        ReactAgent worker = ReactAgent.builder()
+                .name("worker")
+                .description("中层子代理")
+                .models(AgentModels.of(workerModel))
+                .subAgent(() -> inner, SubAgentPolicy.isolatedNested())
+                .build();
+
+        RecordingRunListener listener = new RecordingRunListener();
+        ReactAgent root = ReactAgent.builder()
+                .name("root")
+                .models(AgentModels.of(new DelegatingParentModel("call_worker", "root-done")))
+                .subAgent(() -> worker, SubAgentPolicy.isolatedNested())
+                .runListener(listener)
+                .build();
+
+        List<AgentStreamEvent> events = root.streamForResult("执行嵌套任务",
+                        RunnableParams.builder().conversationId("conv_nested").build())
+                .collectList()
+                .block();
+
+        assertThat(events).anyMatch(event -> event instanceof AgentStreamEvent.Text text
+                && text.source() != null
+                && "root/worker/inner".equals(text.source().path()));
+        assertThat(innerModel.requests).hasSize(1);
+        assertThat(workerModel.requests).hasSize(2);
+        assertThat(innerStore.isEmpty()).isFalse();
+
+        assertThat(listener.started).extracting(AgentExecutionContext::agentPath)
+                .containsExactly("root", "root/worker", "root/worker/inner");
+        assertThat(listener.finished).extracting(AgentExecutionContext::agentPath)
+                .containsExactly("root/worker/inner", "root/worker", "root");
+        assertThat(listener.started).allMatch(context -> "conv_nested".equals(context.rootConversationId()));
+        assertThat(listener.started).extracting(AgentExecutionContext::storageSessionKey)
+                .doesNotHaveDuplicates();
+        assertThat(listener.started.subList(1, 3)).allMatch(context ->
+                context.storageSessionKey().startsWith("conv_nested:sub:"));
+        assertThat(listener.statuses).containsOnly("completed");
+    }
+
+    @Test
+    void nestedSubAgents_respectRootDepthLimit() {
+        RecordingChildModel innerModel = new RecordingChildModel("inner-done");
+        ChatAgent inner = ChatAgent.builder()
+                .name("inner")
+                .description("内层子代理")
+                .models(AgentModels.of(innerModel))
+                .build();
+
+        DelegatingParentModel workerModel = new DelegatingParentModel("call_inner", "worker-done");
+        ReactAgent worker = ReactAgent.builder()
+                .name("worker")
+                .description("中层子代理")
+                .models(AgentModels.of(workerModel))
+                .subAgent(() -> inner, SubAgentPolicy.isolatedNested())
+                .build();
+
+        ReactAgent root = ReactAgent.builder()
+                .name("root")
+                .models(AgentModels.of(new DelegatingParentModel("call_worker", "root-done")))
+                .subAgent(() -> worker, SubAgentPolicy.isolatedNested(1))
+                .build();
+
+        String answer = root.call("执行嵌套任务",
+                RunnableParams.builder().conversationId("conv_depth").build());
+
+        assertThat(answer).contains("root-done");
+        assertThat(innerModel.requests).isEmpty();
+        assertThat(workerModel.requests.get(1).messages()).anyMatch(message ->
+                message instanceof ToolExecutionResultMessage result
+                        && result.text().contains("超过最大嵌套深度"));
+    }
+
+    @Test
+    void streamingSubAgent_errorIsReportedAsFailed() {
+        RecordingChildModel childModel = new RecordingChildModel("不应该成功", true);
+        RecordingRunListener listener = new RecordingRunListener();
+
+        ReactAgent parent = ReactAgent.builder()
+                .name("root")
+                .models(AgentModels.of(new DelegatingParentModel("call_worker", "root-done")))
+                .subAgent(() -> ReactAgent.builder()
+                        .name("worker")
+                        .description("会失败的子代理")
+                        .models(AgentModels.of(childModel))
+                        .maxRetries(0)
+                        .build(), SubAgentPolicy.isolatedNested())
+                .runListener(listener)
+                .build();
+
+        List<AgentStreamEvent> events = parent.streamForResult("执行任务",
+                        RunnableParams.builder().conversationId("conv_failure").build())
+                .collectList()
+                .block();
+
+        assertThat(events).isNotNull();
+        assertThat(events).anyMatch(event -> event instanceof AgentStreamEvent.Error error
+                && error.source() != null
+                && "root/worker".equals(error.source().path()));
+        assertThat(listener.started).extracting(AgentExecutionContext::agentPath)
+                .containsExactly("root", "root/worker");
+        assertThat(listener.finished).extracting(AgentExecutionContext::agentPath)
+                .containsExactly("root/worker", "root");
+        assertThat(listener.statuses).containsExactly("failed", "completed");
     }
 
     @Test
