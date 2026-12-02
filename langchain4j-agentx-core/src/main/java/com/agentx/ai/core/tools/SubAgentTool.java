@@ -14,6 +14,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
+import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
 import dev.langchain4j.service.tool.ToolExecutor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -46,6 +47,11 @@ public class SubAgentTool {
         ToolSpecification spec = ToolSpecification.builder()
                 .name(toolName)
                 .description(toolDescription)
+                .parameters(JsonObjectSchema.builder()
+                        .addStringProperty("message",
+                                "完整自包含的任务描述，包含上下文、用户原话和约束条件")
+                        .required("message")
+                        .build())
                 .build();
         ToolExecutor executor = (request, memoryId) ->
                 execute(agentName, agentProvider, extractMessage(request), policy);

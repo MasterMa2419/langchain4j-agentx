@@ -304,7 +304,13 @@ public class ReactAgent implements Agent {
         if (effective.getExecutionContext() != null) {
             return effective;
         }
-        AgentExecutionContext context = AgentExecutionContext.root(effective.getConversationId(), name);
+        String rootConversationId = effective.getConversationId();
+        Object businessConversationId = effective.getToolParams().get("conversationId");
+        if (businessConversationId != null && !businessConversationId.toString().isBlank()) {
+            rootConversationId = businessConversationId.toString();
+        }
+        AgentExecutionContext context = AgentExecutionContext.root(
+                rootConversationId, effective.getConversationId(), name);
         return effective.toBuilder()
                 .executionContext(context)
                 .runListener(runListener)

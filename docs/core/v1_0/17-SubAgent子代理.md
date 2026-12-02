@@ -12,6 +12,8 @@ SubAgent 仍然不是一种独立运行模式，而是被包装成 `call_{name}`
 
 框架只负责执行语义，不内置特定应用的共享记忆表。MySQL、Redis、记忆合并策略仍由应用层决定。
 
+原生 `call_{name}` 工具提供一个必填参数 `message`，内容是完整自包含的任务描述。父 Agent 应把上下文、用户原话和约束条件写入该参数，而不是依赖子 Agent 读取父会话。
+
 ---
 
 ## 1. 两种策略：兼容模式与隔离模式
@@ -164,7 +166,7 @@ RunnableParams.conversationId   = 当前节点的 storageSessionKey
 toolParams.conversationId      = rootConversationId
 ```
 
-Agentx 存储使用前者，业务工具通过后者继续拿到真实会话 ID。
+Agentx 存储使用前者，业务工具通过后者继续拿到真实会话 ID。根调用创建执行上下文时，如果 `toolParams.conversationId` 存在，框架会把它作为 `rootConversationId`，同时保留 `RunnableParams.conversationId` 作为根 `storageSessionKey`，从而兼容“存储键与业务会话 ID 分离”的应用。
 
 ---
 

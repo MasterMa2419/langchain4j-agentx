@@ -28,11 +28,16 @@ public record AgentExecutionContext(
     }
 
     public static AgentExecutionContext root(String conversationId, String agentName) {
+        return root(conversationId, conversationId, agentName);
+    }
+
+    public static AgentExecutionContext root(String rootConversationId, String storageSessionKey,
+                                              String agentName) {
         String executionId = "run_" + IdWorker.getIdStr();
         String path = agentName == null || agentName.isBlank() ? "root" : agentName;
         return new AgentExecutionContext(
-                conversationId,
-                conversationId,
+                rootConversationId,
+                storageSessionKey,
                 executionId,
                 null,
                 path,

@@ -203,6 +203,8 @@ class SubAgentDelegationTest {
         assertThat(parent.getTools())
                 .extracting(t -> t.getToolDefinition().name())
                 .containsExactly("call_translator");
+        assertThat(parent.getTools().get(0).getToolDefinition().parameters().properties())
+                .containsKey("message");
 
         String answer = parent.call("把 hello 翻译成中文",
                 RunnableParams.builder().conversationId("conv_parent").build());
@@ -317,6 +319,25 @@ class SubAgentDelegationTest {
         assertThat(answer).contains("delegated-ok");
         assertThat(childModel.requests).isEmpty();
         assertThat(innerModel.requests).isEmpty();
+    }
+
+    @Test
+    void rootContext_usesBusinessConversationIdAndKeepsStorageSessionKey() {
+        RecordingRunListener listener = new RecordingRunListener();
+        ReactAgent root = ReactAgent.builder()
+                .name("root")
+                .models(AgentModels.of(new RecordingChildModel("done")))
+                .runListener(listener)
+                .build();
+
+        root.call("执行任务", RunnableParams.builder()
+                .conversationId("cid:master")
+                .addToolParam("conversationId", "business-1")
+                .build());
+
+        assertThat(listener.started).hasSize(1);
+        assertThat(listener.started.get(0).rootConversationId()).isEqualTo("business-1");
+        assertThat(listener.started.get(0).storageSessionKey()).isEqualTo("cid:master");
     }
 
     @Test
